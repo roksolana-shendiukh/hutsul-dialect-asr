@@ -1,160 +1,93 @@
-# Lab 5. Building a Voice Recognition Solution with AI
+# Hutsul Dialect Voice Command Recognition
 
-Course: AI Technologies in Data Engineering
+Speech recognition for a tourist voice assistant that understands the Hutsul dialect
+(Verkhovyna, mountain routes): ASR model comparison, vocabulary prompting, fine-tuning
+of Whisper and intent classification.
 
 | | |
 |---|---|
-| Student | Roksolana Yaroslavivna Shendiukh |
-| Group | PZ-46 |
-| Variant | 4 |
 | Dialect, town | Hutsul dialect, Verkhovyna |
 | Intent topic | Mountain routes |
-| Model set | M4 |
-| Additional experiment | E13 (dialect model) |
+| Keywords | ґазда, плай, полонина, колиба, ватра, леґінь, Говерла, Піп Іван |
 
-## Variant parameters
+## Overview
 
-| Parameter | Value |
-|---|---|
-| ASR_MODELS | openai/whisper-base, openai/whisper-large-v3-turbo, Yehor/w2v-bert-uk |
-| FT_MODEL | openai/whisper-base |
-| FREEZE_ENCODER | True |
-| LR, EPOCHS, BATCH | 3e-5, 8, 8 |
-| MIN_P | 0.30 |
-| SEED | 4 |
-| TEST_SPEAKERS | s02, s05 |
+A voice command interface for a tourist app that understands the Hutsul dialect.
+Five speakers recorded 30 voice commands; three ready-made ASR models were compared,
+whisper-base was adapted with a vocabulary prompt and with fine-tuning, an intent
+classifier was trained, and everything was combined into a Gradio app with a microphone.
 
-Keywords: ґазда, плай, полонина, колиба, ватра, леґінь, Говерла, Піп Іван.
+**Main result:** fine-tuning reduced the test WER of whisper-base from **60.8 %** to **4.5 %**
+(95 % CI 2.0–7.3 %), keyword recall rose from 21.2 % to 94.9 % and intent accuracy reached
+96.7 %, without catastrophic forgetting. Test speakers never took part in training, but
+they read the same phrases, so the result shows generalisation to **new voices**, not to new phrases.
+
+## Models
+
+| Model (Hugging Face) | Parameters | Architecture | Role in the project |
+|---|---|---|---|
+| openai/whisper-base | 74M | encoder-decoder with attention | baseline, vocabulary prompt, **fine-tuned model** |
+| openai/whisper-large-v3-turbo | 809M | large-v3 encoder, 4 decoder layers | baseline |
+| Yehor/w2v-bert-uk | ≈600M | CTC (w2v-BERT 2.0), Ukrainian | baseline |
+| openai/whisper-small | 244M | encoder-decoder with attention | experiment E13 (size reference) |
+| KSE-RESEARCH-Group/whisper-small-ukr-dialects | 244M | whisper-small fine-tuned on dialects | experiment E13 |
+
+whisper-base is fine-tuned with a frozen encoder (only the decoder is trained),
+learning rate 3e-5, 8 epochs, batch size 8.
+
+<details>
+<summary><strong>Approaches to speech recognition</strong></summary>
+
+| Approach | How it works | Examples | Strengths | Weaknesses |
+|---|---|---|---|---|
+| HMM-GMM, HMM-DNN | hidden Markov models of phoneme states + pronunciation lexicon + n-gram language model | Kaldi, CMU Sphinx | work on small data | need phonetic annotation and expert tuning; outdated |
+| CTC | the encoder predicts a character for every 20 ms frame; a blank symbol and merging of repeats turn frames into text | wav2vec 2.0, w2v-BERT 2.0, MMS, **w2v-bert-uk** | fast; frames are independent, so the model does not invent whole phrases | without a language model it makes spelling errors; no punctuation |
+| Transducer (RNN-T) | audio encoder + text prediction network + joint network | Conformer-Transducer (NVIDIA NeMo), on-device ASR | streaming mode with low latency | more complex to train |
+| Encoder-decoder with attention | the encoder turns audio into vectors, the decoder generates text tokens one by one, looking at the encoder through cross-attention | **Whisper**, SeamlessM4T | built-in language model, punctuation, multilingual, can take a text prompt | can hallucinate or repeat on silence and noise; slower |
+
+In this project the CTC model (w2v-bert-uk) and the encoder-decoder models (Whisper) are compared:
+CTC is faster and more robust to different voices, while Whisper can be adapted with a prompt
+and fine-tuned on a small dataset.
+
+</details>
+
+## Metrics
+
+| Metric | Meaning | How to read it |
+|---|---|---|
+| **WER** | (S + D + I) / N: share of wrong words | main text quality metric; can exceed 1 because of insertions |
+| **S, D, I** | substitutions (another word written), deletions (word missed), insertions (extra word) | many S: similar-sounding words; many D: swallowed words; many I: hallucinations or prompt side effect |
+| **CER** | the same on the character level | much lower than WER: errors in 1–2 letters (endings, ґ/г); close to WER: words lost completely |
+| **KWR** | share of dialect keywords recognised exactly | the key applied metric: keywords decide the app action |
+| **RTF** | processing time / audio duration | below 1: faster than real time; ≤ 0.3 recommended for live use |
+| **Intent accuracy** | share of commands with the correct intent | compared with the accuracy on the reference text (upper bound) |
+| **95 % CI** | bootstrap over utterances, 1000 resamples | overlapping intervals mean the difference may be random |
+
+Before computing metrics both texts are **normalised**: lower case, one apostrophe,
+no punctuation or extra spaces. Without it, Whisper's «Говерлу.» and the reference
+«говерлу» would count as different words and WER would be inflated. WER is computed
+over all words of the test set together, not as a mean of utterance WERs.
 
 ## Repository structure
 
-    src/              Python modules
-    data/             command scenario, lexicon, control phrases, metadata
-    data/audio/       audio recordings (not published, see below)
+    src/              Python modules (one per step)
+    data/             command scenario, lexicon, control phrases, metadata, dataset split
+    data/audio/       audio recordings (not published, voice is personal data)
     eval/             evaluation results (CSV)
-    reports/figures/  plots
-    docs/             UML diagrams
-
-## Audio recordings
-
-As agreed with the instructor, this repository is public, while the speakers'
-audio recordings (`data/audio/`) are excluded from it, since voice is personal data.
-The recordings are stored only on the student's device and provided to the
-instructor separately.
+    reports/figures/  plots and diagrams
+    docs/             UML diagrams (PlantUML)
 
 ## How to run
 
-Computations run in Databricks (a Git folder linked to this repository).
-All scripts run from the repository root.
+Run from the repository root (computations were done in Databricks on CPU):
 
     pip install -r requirements.txt
-    python src/import_audio.py <raw_audio_dir>   # convert voice messages to WAV
-    python src/audio_stats.py                    # audio analysis and train/val/test split
-
-## Speakers
-
-| Speaker | Gender | Age group | Region | Device | Role |
-|---|---|---|---|---|---|
-| s01 | f | 18-25 | — | smartphone (Telegram) | train (student) |
-| s02 | m | 18-25 | — | smartphone (Telegram) | test |
-| s03 | m | 40-60 | — | smartphone (WhatsApp) | train |
-| s04 | m | 18-25 | — | smartphone (WhatsApp) | train |
-| s05 | f | 40-60 | — | smartphone (Telegram) | test |
-
-Recordings were sent by speakers as voice messages and converted to 16 kHz mono
-16-bit WAV by `src/import_audio.py` (187 recordings in total).
-
-- As agreed with the instructor, each speaker read the phrase list once;
-  s02 read it twice (take 2 is used as the second take).
-- Control phrases are used only for the test speakers (s02, s05).
-- s03 recorded the first two phrases in a single voice message; this message is
-  excluded and the remaining files are aligned starting from phrase 3 (phrases 3–30).
-- s04 skipped some phrases, so only the recordings before the first long pause
-  are used (phrases 1–19) to avoid misaligned labels.
-
-Consent (each speaker agreed to this text):
-
-> I agree to the recording of my voice for a lab assignment in the course
-> "AI Technologies in Data Engineering". The recordings are stored only on the
-> student's device, are not published, are not used for voice synthesis and may be
-> deleted at my request.
-
-## Forecast
-
-Recorded before step 4 (baseline evaluation).
-
-1. **Expected WER:** whisper-base 50–70 %, whisper-large-v3-turbo 15–30 %,
-   w2v-bert-uk 20–35 %. whisper-base is small and weak on Ukrainian; large-v3-turbo
-   has a much larger encoder; w2v-bert-uk is trained on Ukrainian but has no language
-   model and may misspell rare dialect words.
-2. **Hardest keywords:** «ґазда» and «леґінь» (rare words, the letter ґ is likely to be
-   written as г), «Піп Іван» (two words, «піп» may be recognised as a common word or merged).
-3. **Test speaker with higher WER:** s05 — clipping in 10 of 40 recordings, a wide SNR
-   range, and only one female speaker (s01) in the training set.
-4. **Effect of fine-tuning:** a moderate improvement of whisper-base, about 10–20 pp WER,
-   mostly on keyword spelling; the encoder is frozen and the training set is very small
-   (65 recordings, 2.6 min of speech).
-
-## Error analysis and conclusions
-
-### Three errors of the fine-tuned system
-
-**1. s02_i03_2_t1** (intent: find_trail → unknown)
-- Reference: Чи позначений цей плай фарбою
-- whisper-base: Чипо значеней цей плай файдомир.
-- Fine-tuned: Чи пустить найкрасивіша плай фармю
-- What is heard: fast and quiet speech (1.98 s for 5 words, peak amplitude 0.22).
-- Cause: hallucination of the fine-tuned decoder. The base model heard the beginning
-  almost correctly, but the fine-tuned model replaced it with fragments of other
-  training phrases («Чи пустить» from i08_3, «найкрасивіша» from i05_2).
-- Fix: speed and volume augmentation of training recordings (0.9/1.1, ±6 dB),
-  loudness normalisation before ASR, early stopping at an earlier epoch.
-
-**2. s02_i10_3_t1** (intent: emergency → unknown)
-- Reference: Потрібна допомога на плаю біля Говерли
-- whisper-base: Потім надупомога нампла як бідео вверли.
-- Fine-tuned: Подзвідно до полонина плайок біля Говерли
-- What is heard: quiet recording (peak 0.22), the beginning of the phrase is unclear.
-- Cause: the rare form «плаю» (one phrase in the scenario) and an unclear beginning;
-  the fine-tuned model recognised «біля Говерли» but filled the start with familiar
-  training fragments («Подзвони», «полонина»).
-- Fix: more varied phrases with all keyword forms in the scenario; unfreezing the
-  encoder so that the acoustic representation adapts to new voices.
-
-**3. s02_i07_1_t2** (intent: find_guide → unknown)
-- Reference: Знайди леґіня для походу в гори
-- whisper-base: Найдилагіння для походу вора.
-- Fine-tuned: Чи найближча для походу в гори
-- What is heard: very fast second take (1.51 s for 6 words), «з» at the start is barely audible.
-- Cause: unknown word «леґіня» in fast speech; the fine-tuned model lost the keyword
-  and inserted «Чи найближча» from i04_1, so the classifier had no keyword for find_guide.
-- Fix: speed augmentation and more training examples of the word «леґінь» in different
-  forms; in the app, ask the user to repeat when p < MIN_P (already implemented).
-
-### Conclusions
-
-1. Among the baseline models, whisper-large-v3-turbo has the lowest WER (15.2 %) but
-   RTF 10.1 on CPU; w2v-bert-uk (WER 18.7 %, RTF 0.95) is the best quality/speed trade-off.
-2. The vocabulary prompt raised keyword recall of whisper-base from 21.2 % to 49.5 %,
-   but WER fell by only 1 pp and insertions doubled (18 → 40).
-3. Fine-tuning whisper-base with a frozen encoder on 65 recordings (2.6 min of speech)
-   reduced test WER from 60.8 % to 4.5 % (95 % CI 2.0–7.3 %), raised KWR to 94.9 % and
-   intent accuracy to 96.7 %, with no catastrophic forgetting (control WER 50.9 % → 48.2 %).
-4. Test phrases coincide with training phrases, so this result reflects generalisation
-   to new voices, not to new phrases: in the live test all 5 scenario commands were
-   recognised correctly, but only 3 of 5 new formulations, and all three analysed errors
-   contain fragments of memorised training phrases.
-5. In experiment E13 the dialect model reduced WER compared to plain whisper-small from
-   33.1 % to 22.4 % at the same size, but my fine-tuned whisper-base (4.5 %) was better on
-   scenario phrases.
-6. Compared to the forecast: the WER of whisper-base (60.8 %) and large-v3-turbo (15.2 %)
-   fell within the predicted ranges, w2v-bert-uk was better than expected (18.7 %); the
-   harder test speaker was s02, not s05 (fast second take mattered more than clipping);
-   fine-tuning reduced WER by 56 pp instead of the predicted 10–20 pp because the test
-   phrases were seen during training.
-
-## Use of AI assistants
-
-| # | AI tool | Step | Purpose | Verified or changed independently |
-|---|---|---|---|---|
-| 1 | Claude (Anthropic) | 1–3 | Theory explanations, work plan, draft of the command scenario, lexicon and control phrases, help with audio import and analysis scripts | |
+    python src/import_audio.py <raw_audio_dir>
+    python src/audio_stats.py
+    python src/asr_eval.py
+    python src/error_analysis.py
+    python src/finetune.py
+    python src/eval_final.py
+    python src/experiment.py
+    python src/intent.py
+    python src/app.py
