@@ -212,7 +212,7 @@ changes. The prompt contains only lexicon words, never test phrases.
 | whisper-base | 0.608 | 0.207 | 0.212 | 0.639 | 244 | 37 | 18 |
 | whisper-base + prompt | 0.598 | 0.215 | **0.495** | 0.681 | 210 | 44 | **40** |
 
-![Keyword recall](reports/figures/05_keywords.png)
+<img src="reports/figures/05_keywords.png" alt="Keyword recall" width="500">
 
 *Share of recognised keyword occurrences without (grey) and with the prompt (blue).*
 The prompt more than doubled KWR (21 % → 50 %): «Піп Іван» 0 → 100 %, «плай» 33 → 92 %,
@@ -227,7 +227,7 @@ whisper-base was fine-tuned on the training speakers with a frozen encoder:
 
 | Epoch | train loss | val loss | val WER |
 |---|---|---|---|
-| 0 | — | 1.911 | 0.697 |
+| 0 | – | 1.911 | 0.697 |
 | 1 | 1.060 | 0.603 | 0.455 |
 | 2 | 0.217 | 0.284 | 0.318 |
 | 3 | 0.062 | 0.213 | 0.212 |
@@ -291,3 +291,105 @@ added to separate the effect of model size from dialect training. Size alone red
 and the CIs do not overlap. My fine-tuned whisper-base is far better on scenario phrases (4.5 %)
 because it was trained on them, while the dialect model is likely more robust to new phrases.
 Small models run slower than real time on CPU (RTF ≈2.1).
+
+
+## 8. Intent classifier and demo app
+
+The classifier (`src/intent.py`) uses TF-IDF over character 2–4-grams and logistic regression,
+so different word forms («колибу», «колиба») share features. If the top probability is below
+`MIN_P = 0.30`, the intent is `unknown` and the app asks to repeat.
+
+| Input text | WER | Intent accuracy |
+|---|---|---|
+| reference text | 0 | **1.000** |
+| whisper-base | 0.608 | 0.822 |
+| whisper-base + prompt | 0.598 | 0.844 |
+| fine-tuned | 0.045 | **0.967** |
+
+![Intents](reports/figures/08_intents.png)
+
+*Left: intent accuracy by input; right: confusion matrix of whisper-base (row: true intent,
+column: predicted).* On the reference text the classifier is perfect, so all errors come from ASR.
+Intents are never confused with each other: all 16 errors of whisper-base go to `unknown`, i.e. the
+classifier refuses rather than choosing a wrong action. `route_hoverla` suffers most (6 of 9 to
+`unknown`) because the base model mishears «Говерла».
+
+<img src="reports/figures/app_screenshot.png" alt="App" width="400">
+
+Live test of the app (fine-tuned model):
+
+| # | Said | Recognised | Intent (p) | Correct |
+|---|---|---|---|---|
+| 1 | Скільки годин іти на Говерлу | Скільки годин іти на Говерлу | route_hoverla (0.72) | ✓ |
+| 2 | Виклич гірських рятувальників | Виклич гірських рятувальників | emergency (0.72) | ✓ |
+| 3 | Чи можна переночувати в колибі | Чи можна переночувати в колибі | find_hut (0.72) | ✓ |
+| 4 | Хочу найняти леґіня провідником | Хочу найняти леґіня провідником | find_guide (0.77) | ✓ |
+| 5 | Чи можна дійти на Піп Іван за один день | Чи можна дійти на Піп Іван за один день | route_pip_ivan (0.75) | ✓ |
+| 6 | Чи далеко звідси до колиби *(new)* | Чи додалай ґазвіці до колиби | unknown (0.17) | ✗ |
+| 7 | Яким плаєм краще йти на Піп Іван *(new)* | Як плайом крошчей на Піп Іван | route_pip_ivan (0.58) | ✓ |
+| 8 | Хочу ввечері розпалити ватру *(new)* | Хочу в вечері розпалити ватру | campfire (0.63) | ✓ |
+| 9 | Шукаю ґазду який здає кімнату *(new)* | Чи каю ґазду якийсь до якімнату | unknown (0.27) | ✗ |
+| 10 | Покажи дорогу на Говерлу *(new)* | Покажи дорову на Говерлу | route_hoverla (0.56) | ✓ |
+
+All 5 scenario commands are recognised word for word; only 3 of 5 new formulations get the right
+intent. The classifier often rescues a command by a surviving keyword («Піп Іван», «ватру»).
+ASR takes 1.4–1.8 s per command (RTF ≈0.3), intent classification ≈1 ms.
+
+## Forecast
+
+Recorded before the baseline evaluation.
+
+1. **Expected WER:** whisper-base 50–70 %, whisper-large-v3-turbo 15–30 %,
+   w2v-bert-uk 20–35 %. whisper-base is small and weak on Ukrainian; large-v3-turbo
+   has a much larger encoder; w2v-bert-uk is trained on Ukrainian but has no language
+   model and may misspell rare dialect words.
+2. **Hardest keywords:** «ґазда» and «леґінь» (rare words, the letter ґ is likely to be
+   written as г), «Піп Іван» (two words, «піп» may be recognised as a common word or merged).
+3. **Test speaker with higher WER:** s05 – clipping in 10 of 40 recordings, a wide SNR
+   range, and only one female speaker (s01) in the training set.
+4. **Effect of fine-tuning:** a moderate improvement of whisper-base, about 10–20 pp WER,
+   mostly on keyword spelling; the encoder is frozen and the training set is very small
+   (65 recordings, 2.6 min of speech).
+
+## 9. Error analysis and conclusions
+
+### Three errors of the fine-tuned system
+
+| | s02_i03_2_t1 | s02_i10_3_t1 | s02_i07_1_t2 |
+|---|---|---|---|
+| Reference | Чи позначений цей плай фарбою | Потрібна допомога на плаю біля Говерли | Знайди леґіня для походу в гори |
+| whisper-base | Чипо значеней цей плай файдомир. | Потім надупомога нампла як бідео вверли. | Найдилагіння для походу вора. |
+| Fine-tuned | Чи пустить найкрасивіша плай фармю | Подзвідно до полонина плайок біля Говерли | Чи найближча для походу в гори |
+| Intent | find_trail → unknown | emergency → unknown | find_guide → unknown |
+| What is heard | fast, quiet (1.98 s, peak 0.22) | quiet (peak 0.22), unclear start | very fast take 2 (1.51 s for 6 words) |
+| Cause | decoder inserts fragments of other training phrases | rare form «плаю», unclear start filled with familiar fragments | keyword «леґіня» lost in fast speech, «Чи найближча» inserted |
+| Fix | speed/volume augmentation, loudness normalisation | more varied phrases with all keyword forms, unfrozen encoder | speed augmentation, more examples of «леґінь» |
+
+In all three cases the base model heard the sound closer to the truth than the fine-tuned model,
+which fills uncertain parts with memorised fragments of the 30 training sentences.
+
+### Forecast vs results
+
+| Forecast | Result | |
+|---|---|---|
+| whisper-base WER 50–70 % | 60.8 % | ✓ |
+| large-v3-turbo WER 15–30 % | 15.2 % | ✓ |
+| w2v-bert-uk WER 20–35 % | 18.7 % | better than expected |
+| ґ-words and «Піп Іван» are the hardest | never recognised by whisper-base without the prompt | ✓ |
+| s05 has the higher WER | s02 is harder (fast second take) | ✗ |
+| fine-tuning gives −10–20 pp | −56 pp (test phrases were seen in training) | ✗ |
+
+### Conclusions
+
+1. Among the baseline models, whisper-large-v3-turbo has the lowest WER (15.2 %) but RTF 10.1 on CPU;
+   w2v-bert-uk (WER 18.7 %, RTF 0.95) is the best quality/speed trade-off.
+2. The vocabulary prompt raised keyword recall of whisper-base from 21.2 % to 49.5 %, but WER fell by
+   only 1 pp and insertions doubled (18 → 40).
+3. Fine-tuning whisper-base with a frozen encoder on 65 recordings (2.6 min) reduced test WER from
+   60.8 % to 4.5 % (95 % CI 2.0–7.3 %), raised KWR to 94.9 % and intent accuracy to 96.7 %, with no
+   catastrophic forgetting (control WER 50.9 % → 48.2 %).
+4. Test phrases coincide with training phrases, so this reflects generalisation to new voices, not to
+   new phrases: live, all 5 scenario commands were correct but only 3 of 5 new formulations.
+5. Dialect training reduced WER of whisper-small from 33.1 % to 22.4 %, but my fine-tuned
+   whisper-base (4.5 %) was better on scenario phrases.
+
