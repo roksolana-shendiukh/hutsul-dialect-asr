@@ -176,3 +176,118 @@ w2v-bert-uk recognises both speakers almost equally.
 *Quality vs speed (RTF on a log scale, dashed line RTF = 1).* All three models are on the Pareto
 front. large-v3-turbo has RTF 10 on CPU, i.e. it is ten times slower than real time;
 **w2v-bert-uk is the best trade-off** (WER only 3.5 pp worse, RTF 0.95). All evaluation ran on CPU.
+
+
+## 5. Error analysis and vocabulary prompt
+
+Top 10 substitutions of whisper-base:
+
+| Reference → hypothesis | Count | Cause |
+|---|---|---|
+| ґазда → газдана | 3 | rare dialect word, ґ written as г, merged with the next word «на» |
+| покажи → покожений | 2 | unstressed [а] heard as [о], merged with «мені» |
+| іти → і | 2 | short unstressed word swallowed in fast speech |
+| чи → чим | 2 | first sound of the next word «можна» attached |
+| піп → і | 2 | rare word inside the name «Піп Іван» |
+| покажи → покажемо | 2 | morphology: another form of the same verb |
+| мені → не | 2 | short word, part of the merge «покажи мені» |
+| колибі → колимі | 2 | similar labial sounds [б]/[м], known place name chosen |
+| вийти → вийте | 2 | morphology: unstressed [и]/[е] in the ending |
+| з → зверховини | 2 | preposition merged with «Верховини» |
+
+Most errors are **word-boundary errors** (short words merged with neighbours) and
+**morphology** (another form of the same word); dialect words are replaced with similar
+known words.
+
+**How the prompt works.** `make_prompt()` joins the lexicon words into one string,
+`get_prompt_ids()` turns it into tokens, and `load_asr()` passes them to `generate(prompt_ids=...)`.
+Whisper reads them after the `<|startofprev|>` token as the previous part of the conversation and
+becomes more likely to choose these words. The model is **not trained**, only the decoder input
+changes. The prompt contains only lexicon words, never test phrases.
+
+![Prompt architecture](reports/figures/prompt_architecture.png)
+
+| System | WER | CER | KWR | RTF | S | D | I |
+|---|---|---|---|---|---|---|---|
+| whisper-base | 0.608 | 0.207 | 0.212 | 0.639 | 244 | 37 | 18 |
+| whisper-base + prompt | 0.598 | 0.215 | **0.495** | 0.681 | 210 | 44 | **40** |
+
+![Keyword recall](reports/figures/05_keywords.png)
+
+*Share of recognised keyword occurrences without (grey) and with the prompt (blue).*
+The prompt more than doubled KWR (21 % → 50 %): «Піп Іван» 0 → 100 %, «плай» 33 → 92 %,
+«ватри» 33 → 100 %. But insertions doubled (18 → 40), so WER fell by only 1 pp and CER rose.
+«полонині» got worse (33 → 17 %), and words with **ґ** were never recognised even with the prompt
+(the model writes г). Each keyword occurs only 3–12 times, so per-word conclusions are tentative.
+
+## 6. Fine-tuning
+
+whisper-base was fine-tuned on the training speakers with a frozen encoder:
+52.0M of 72.6M parameters are trained, one epoch takes ≈100 s on CPU.
+
+| Epoch | train loss | val loss | val WER |
+|---|---|---|---|
+| 0 | — | 1.911 | 0.697 |
+| 1 | 1.060 | 0.603 | 0.455 |
+| 2 | 0.217 | 0.284 | 0.318 |
+| 3 | 0.062 | 0.213 | 0.212 |
+| 4 | 0.020 | 0.165 | 0.152 |
+| 5 | 0.012 | 0.145 | 0.167 |
+| 6 | 0.009 | 0.123 | 0.167 |
+| 7 | 0.003 | 0.128 | 0.167 |
+| 8 | 0.002 | 0.124 | **0.136** |
+
+![Learning curves](reports/figures/06_learning_curves.png)
+
+*Learning curves (left axis: loss, right axis: val WER, grey line: best epoch).* Epochs 0–3 are
+underfitting: all curves drop fast. From epoch 4 val WER reaches a plateau (0.15–0.17); the best
+value 0.136 is at epoch 8, which is saved. Train loss goes almost to zero (0.002), so the model
+memorised the training recordings, but val loss does not rise, so there is no explicit overfitting.
+The decision is made by val WER, not val loss (their minima differ: epoch 8 vs 6). val WER is
+optimistic because validation uses the same speakers and phrases as training.
+
+## 7. Evaluation after fine-tuning and experiment E13
+
+| System | WER | 95 % CI | CER | KWR | S | D | I |
+|---|---|---|---|---|---|---|---|
+| whisper-base | 0.608 | 0.548–0.669 | 0.207 | 0.212 | 244 | 37 | 18 |
+| whisper-base + prompt | 0.598 | 0.497–0.736 | 0.215 | 0.495 | 210 | 44 | 40 |
+| fine-tuned | **0.045** | 0.020–0.073 | 0.025 | **0.949** | 20 | 1 | 1 |
+
+| System | WER s02 | WER s05 | KWR s02 | KWR s05 |
+|---|---|---|---|---|
+| whisper-base | 0.695 | 0.433 | 0.106 | 0.424 |
+| whisper-base + prompt | 0.713 | 0.366 | 0.424 | 0.636 |
+| fine-tuned | 0.058 | 0.018 | 0.924 | 1.000 |
+
+![Before and after](reports/figures/07_before_after.png)
+
+*WER with 95 % bootstrap CI and KWR.* The CI of the fine-tuned model does not overlap the others,
+so the improvement is reliable; the base and prompt CIs overlap almost completely, so the prompt
+effect may be random (for s02 it even made WER worse: 0.695 → 0.713). The test WER (4.5 %) is lower
+than val WER (13.6 %) because test speakers read the same phrases the model was trained on.
+
+**Forgetting check** on 10 literary control phrases: WER 0.509 → 0.482, CER 0.147 → 0.155.
+No catastrophic forgetting, most likely thanks to the frozen encoder and the low learning rate.
+
+**Prompt vs fine-tuning:** fine-tuning reduced WER by 56 pp, the prompt by 1 pp; the prompt is
+instant, fine-tuning took ≈15 min on CPU plus data collection, but only fine-tuning gives quality
+usable for voice commands.
+
+### Experiment E13: dialect model
+
+| Model | Params, M | WER | 95 % CI | CER | KWR | RTF |
+|---|---|---|---|---|---|---|
+| whisper-base | 74 | 0.608 | 0.548–0.669 | 0.207 | 0.212 | 0.64 |
+| whisper-base, fine-tuned (mine) | 74 | **0.045** | 0.020–0.073 | 0.025 | **0.949** | 0.66 |
+| whisper-small | 244 | 0.331 | 0.281–0.385 | 0.109 | 0.414 | ≈2.1 |
+| whisper-small-ukr-dialects | 244 | 0.224 | 0.173–0.267 | 0.055 | 0.566 | ≈2.1 |
+
+![E13](reports/figures/07b_e13_dialect_model.png)
+
+*Grey: base models, blue: my fine-tuned model, orange: the dialect model.* Plain whisper-small is
+added to separate the effect of model size from dialect training. Size alone reduces WER from
+60.8 % to 33.1 %; dialect training at the same size reduces it by another 10.7 pp (to 22.4 %),
+and the CIs do not overlap. My fine-tuned whisper-base is far better on scenario phrases (4.5 %)
+because it was trained on them, while the dialect model is likely more robust to new phrases.
+Small models run slower than real time on CPU (RTF ≈2.1).
